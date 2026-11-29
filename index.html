@@ -292,18 +292,34 @@ if(navigator.mediaDevices&&navigator.mediaDevices.getDisplayMedia&&!/Android|iPh
 }else $('#nosys').hidden=false;
 $('#sys').onclick=async()=>{
   const e2=$('#err2');e2.textContent='';
+  let s=null;
   try{
-    const s=await navigator.mediaDevices.getDisplayMedia({video:true,audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true}});
+    s=await navigator.mediaDevices.getDisplayMedia({
+      video:true,
+      audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true},
+      selfBrowserSurface:'exclude',      // hide the LiveJam tab itself, sharing it would mute and loop this computer's sound
+      surfaceSwitching:'include'
+    });
+  }catch(x){
+    e2.textContent=(x&&x.name==='NotAllowedError')
+      ?'Sharing was cancelled or blocked ('+x.name+'). Click the button again, pick the Chrome Tab with Spotify, tick Also share tab audio, then click Share.'
+      :'Could not start sharing: '+(x&&x.name)+' - '+(x&&x.message);
+    return;
+  }
+  try{
     const a=s.getAudioTracks();
-    if(!a.length){s.getTracks().forEach(t=>t.stop());e2.textContent='No sound was shared. Choose the Chrome tab with Spotify and tick “Also share tab audio”.';return}
+    if(!a.length){s.getTracks().forEach(t=>t.stop());e2.textContent='No sound was shared. Choose the Chrome Tab with Spotify and tick “Also share tab audio”.';return}
     audioEl.pause();await ctx.resume();
     ctx.createMediaStreamSource(new MediaStream(a)).connect(mix);
-    if(sysStream)sysStream.getTracks().forEach(t=>t.stop());
+    if(sysStream&&sysStream!==s)sysStream.getTracks().forEach(t=>t.stop());
     sysStream=s;
-    s.getVideoTracks().forEach(v=>v.applyConstraints({frameRate:1,width:320,height:180}).catch(()=>{}));
+    s.getVideoTracks().forEach(v=>{try{v.applyConstraints({frameRate:1,width:320,height:180}).catch(()=>{})}catch(e){}});
     $('#sys').textContent='Sharing what this computer plays';
     a[0].onended=()=>{$('#sys').textContent='Play what this computer plays';e2.textContent='Sharing stopped.'};
-  }catch(x){e2.textContent='Sharing was cancelled or blocked. Use Chrome or Edge on a computer.'}
+  }catch(x){
+    s.getTracks().forEach(t=>t.stop());   // give this computer its sound back
+    e2.textContent='Sharing started but setup failed: '+(x&&x.name)+' - '+(x&&x.message);
+  }
 };
 
 $('#hostBtn').onclick=async()=>{
