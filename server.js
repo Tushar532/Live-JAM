@@ -1,6 +1,6 @@
 // LiveJam server — no dependencies. Run:  node server.js
 // The host sends audio to this server, and the server forwards it to every listener.
-const http = require('http'), fs = require('fs'), path = require('path'), os = require('os');
+const http = require('http'), fs = require('fs'), path = require('path'), os = require('os'), zlib = require('zlib');
 const PORT = process.env.PORT || 3000;
 const rooms = new Map();                       // code -> Map(clientId -> { res, role })
 const valid = /^[a-z0-9]{4}$/;
@@ -18,10 +18,48 @@ const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rec
   '<g fill="none" stroke="#ffb547" stroke-width="28" stroke-linecap="round"><circle cx="256" cy="256" r="46" fill="#ffb547" stroke="none"/>' +
   '<path d="M170 170a122 122 0 0 0 0 172M342 170a122 122 0 0 1 0 172"/><path d="M116 116a198 198 0 0 0 0 280M396 116a198 198 0 0 1 0 280" opacity=".55"/></g></svg>';
 const MANIFEST = JSON.stringify({
-  name: 'LiveJam', short_name: 'LiveJam', start_url: '/', display: 'standalone',
+  id: '/', name: 'LiveJam', short_name: 'LiveJam', start_url: '/', scope: '/', display: 'standalone', orientation: 'portrait',
   background_color: '#0d1322', theme_color: '#0d1322',
-  icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }]
+  icons: [
+    { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+    { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+    { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }
+  ]
 });
+const SW = "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',()=>{});";
+
+// draws the app icon as a PNG, so no image files are needed
+const crcTable = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = b => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const chunk = (type, data) => {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type), data]), crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+};
+function png(size) {
+  const bg = [13, 19, 34], am = [255, 181, 71], soft = bg.map((v, i) => v * 0.45 + am[i] * 0.55);
+  const pick = (x, y) => {                                  // colour at one point, x and y from -0.5 to 0.5
+    const d = Math.hypot(x, y), side = Math.abs(y) <= Math.abs(x) * 1.2;
+    if (d < 0.085) return am;
+    if (side && d > 0.19 && d < 0.235) return am;
+    if (side && d > 0.295 && d < 0.34) return soft;
+    return bg;
+  };
+  const row = size * 4 + 1, raw = Buffer.alloc(row * size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    let r = 0, g = 0, b = 0;
+    for (let sy = 0; sy < 2; sy++) for (let sx = 0; sx < 2; sx++) {
+      const c = pick((x + (sx + 0.5) / 2) / size - 0.5, (y + (sy + 0.5) / 2) / size - 0.5);
+      r += c[0]; g += c[1]; b += c[2];
+    }
+    const o = y * row + 1 + x * 4;
+    raw[o] = Math.round(r / 4); raw[o + 1] = Math.round(g / 4); raw[o + 2] = Math.round(b / 4); raw[o + 3] = 255;
+  }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(size, 0); ihdr.writeUInt32BE(size, 4); ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+const icons = {};
+const icon = n => icons[n] || (icons[n] = png(n));
 
 // send an event to everyone in a room (optionally only one role)
 function bcast(room, ev, data, onlyRole) {
@@ -67,6 +105,11 @@ http.createServer((req, res) => {
   }
   if (u.pathname === '/ping') { res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }); res.end(String(Date.now())); return; }   // shared clock
   if (u.pathname === '/info') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ urls: lan() })); return; }
+  if (u.pathname === '/icon-192.png' || u.pathname === '/icon-512.png') {
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
+    res.end(icon(u.pathname === '/icon-192.png' ? 192 : 512)); return;
+  }
+  if (u.pathname === '/sw.js') { res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' }); res.end(SW); return; }
   if (u.pathname === '/manifest.json') { res.writeHead(200, { 'Content-Type': 'application/manifest+json' }); res.end(MANIFEST); return; }
   if (u.pathname === '/icon.svg') { res.writeHead(200, { 'Content-Type': 'image/svg+xml' }); res.end(ICON); return; }
   if (u.pathname === '/') {
