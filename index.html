@@ -142,6 +142,7 @@ const SILENT=(()=>{                      // a silent 20 ms sound, so iPhones pla
   b.setUint32(24,8000,true);b.setUint32(28,16000,true);b.setUint16(32,2,true);b.setUint16(34,16,true);w(36,'data');b.setUint32(40,n*2,true);
   return URL.createObjectURL(new Blob([b.buffer],{type:'audio/wav'}));
 })();
+const newCtx=()=>{try{return new AC({latencyHint:'interactive',sampleRate:48000})}catch(e){return new AC({latencyHint:'interactive'})}};   // same rate on every device, so no resampling clicks between slices
 let delayMs=800;                        // the host picks how far behind the source every device plays, so they all match
 
 /* ---- app install and invites ---- */
@@ -214,7 +215,7 @@ let ctx,mix,dly,local,proc,listeners=0,inflight=0,quiet=0,lvl=0,tl=null,tracks=[
 const audioEl=$('#player');
 function hostDelay(){if(dly)dly.delayTime.value=Math.max(0,(delayMs+htrim)/1000-outLat(ctx))}
 function setupAudio(){
-  ctx=new AC({latencyHint:'interactive'});
+  ctx=newCtx();
   const src=ctx.createMediaElementSource(audioEl);
   mix=ctx.createGain();dly=ctx.createDelay(5);local=ctx.createGain();
   src.connect(mix);mix.connect(dly);dly.connect(local);local.connect(ctx.destination);   // this computer plays the same delayed copy
@@ -230,7 +231,7 @@ function setupAudio(){
     let peak=0;
     for(let i=0;i<n;i++){const a=L[i]<0?-L[i]:L[i],b=R[i]<0?-R[i]:R[i];if(a>peak)peak=a;if(b>peak)peak=b}
     lvl=Math.max(lvl*0.85,peak);
-    if(!listeners||inflight>12)return;
+    if(!listeners||inflight>30)return;
     quiet=peak<0.0005?quiet+1:0;
     if(quiet>12)return;                                       // nothing playing: don't send silence
     const out=new Int16Array(n*2);
@@ -331,6 +332,7 @@ $('#hostBtn').onclick=async()=>{
   try{await connect(code,'h',{n:setCount})}catch(e){$('#err').textContent='Can’t reach the LiveJam server. Is it running?';return}
   $('#code').textContent=code.toUpperCase();
   show('host');
+  if(!/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname)){delayMs=1200;$('#dsel').value='1200';hostDelay()}   // over the internet, start at the safe 1.2 s
   setInterval(()=>{$('#lvl').style.width=Math.min(100,Math.round(Math.sqrt(lvl)*100))+'%'},120);
   setInterval(()=>syncClock(4,false).catch(()=>{}),15000);
   fetch('/info').then(r=>r.json()).then(j=>{
@@ -351,7 +353,7 @@ $('#joinBtn').onclick=async()=>{
   const out=$('#out');
   let lctx,dest;
   try{
-    lctx=new AC({latencyHint:'interactive'});dest=lctx.destination;      // straight to the speaker, no extra delay
+    lctx=newCtx();dest=lctx.destination;      // straight to the speaker, no extra delay
     try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}   // iPhone: play even on silent
     out.src=SILENT;out.loop=true;out.play().catch(()=>{});               // older iPhones need this to ignore the silent switch
     lctx.resume();
@@ -364,13 +366,14 @@ $('#joinBtn').onclick=async()=>{
     const base=lctx.currentTime-serverNow()/1000;    // links the shared clock to this device's audio clock
     baseS=baseS===null?base:baseS+(base-baseS)*0.05;
     got++;
-    let when=(ts+trim)/1000+baseS-outLat(lctx);
+    const bin=atob(d.slice(k2+1)),frames=bin.length>>2,dur=frames/sr;
+    const target=(ts+trim)/1000+baseS-outLat(lctx);  // where this slice belongs on this device's clock
     const now=lctx.currentTime;
-    if(when<now+0.005){                              // arrived after its moment
-      if(now+0.02-when>0.8){dropped++;return}        // far too old: skip it
-      late++;slow=Date.now();when=Math.max(nextT,now+0.02);   // keep the sound going, slightly out of sync
-    }
-    const bin=atob(d.slice(k2+1)),frames=bin.length>>2;
+    let st=target,off=0;
+    if(Math.abs(target-nextT)<0.006)st=nextT;        // back to back, no tiny gaps or overlaps
+    else if(target<nextT){off=nextT-target;st=nextT} // never play over what is already queued: skip the overlapping part
+    if(st<now+0.01){off+=now+0.01-st;st=now+0.01;late++;slow=Date.now()}   // arrived after its moment: skip what is already past, stay in step with the others
+    if(off>=dur-0.002){dropped++;return}             // the whole slice is already in the past
     const buf=lctx.createBuffer(2,frames,sr),L=buf.getChannelData(0),R=buf.getChannelData(1);
     for(let i=0;i<frames;i++){
       const p=i*4;
@@ -378,8 +381,7 @@ $('#joinBtn').onclick=async()=>{
       let r=bin.charCodeAt(p+2)|(bin.charCodeAt(p+3)<<8);if(r>32767)r-=65536;
       L[i]=l/32768;R[i]=r/32768;
     }
-    const st=Math.abs(when-nextT)<0.03?nextT:when;   // keep slices back to back
-    const s=lctx.createBufferSource();s.buffer=buf;s.connect(dest);s.start(st);nextT=st+buf.duration;played++;
+    const src=lctx.createBufferSource();src.buffer=buf;src.connect(dest);src.start(st,off);nextT=st+dur-off;played++;
     last=Date.now();
     if(!live){live=true;status('Live',true)}
   };
