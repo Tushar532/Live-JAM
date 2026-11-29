@@ -95,7 +95,9 @@ select{width:100%;padding:14px;border-radius:14px;border:1px solid var(--line);b
     <select id="dsel">
       <option value="300">0.3 s (best Wi-Fi only)</option>
       <option value="500">0.5 s</option>
+      <option value="650">0.65 s</option>
       <option value="800" selected>0.8 s</option>
+      <option value="1000">1.0 s</option>
       <option value="1200">1.2 s (safest)</option>
     </select>
     <div class="mute" style="margin-top:8px">Lower is closer to live. If a phone says the network is too slow, go up one step.</div>
@@ -275,7 +277,7 @@ $('#files').onchange=e=>{
 };
 $('#mute').onchange=e=>{local.gain.value=e.target.checked?0:1};
 trimUI($('#htrim'),'lj_htrim',v=>{htrim=v;hostDelay()});
-$('#dsel').onchange=e=>{delayMs=+e.target.value;hostDelay()};
+$('#dsel').onchange=e=>{delayMs=+e.target.value;hostDelay();try{localStorage.setItem('lj_delay',delayMs)}catch(x){}};   // remembered for next time
 let beatT=null;
 $('#beat').onclick=()=>{
   const btn=$('#beat');
@@ -332,7 +334,10 @@ $('#hostBtn').onclick=async()=>{
   try{await connect(code,'h',{n:setCount})}catch(e){$('#err').textContent='Can’t reach the LiveJam server. Is it running?';return}
   $('#code').textContent=code.toUpperCase();
   show('host');
-  if(!/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname)){delayMs=1200;$('#dsel').value='1200';hostDelay()}   // over the internet, start at the safe 1.2 s
+  {let saved=0;try{saved=+localStorage.getItem('lj_delay')||0}catch(x){}                       // use your last choice, otherwise 1.2 s online and 0.8 s on your own network
+   const online=!/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname);
+   const pick=[300,500,650,800,1000,1200].includes(saved)?saved:(online?1200:800);
+   delayMs=pick;$('#dsel').value=String(pick);hostDelay()}
   setInterval(()=>{$('#lvl').style.width=Math.min(100,Math.round(Math.sqrt(lvl)*100))+'%'},120);
   setInterval(()=>syncClock(4,false).catch(()=>{}),15000);
   fetch('/info').then(r=>r.json()).then(j=>{
