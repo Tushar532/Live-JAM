@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1322">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg">
+<title>LiveJam</title>
+<style>
+:root{--bg:#0d1322;--panel:#151d33;--line:#27324f;--ink:#eef2fb;--mute:#8e9bb8;--sig:#ffb547;--sig-ink:#241600;--ok:#58d68d;--bad:#ff8a8a;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Avenir Next","Segoe UI",system-ui,-apple-system,sans-serif;
+padding:max(20px,env(safe-area-inset-top)) 18px max(28px,env(safe-area-inset-bottom))}
+main{max-width:440px;margin:0 auto}
+h1{font-size:32px;margin:6px 0 2px;letter-spacing:-.02em}
+.sub{color:var(--mute);margin:0 0 24px}
+button,input{font:inherit}
+button{width:100%;border:0;border-radius:14px;padding:15px 18px;background:var(--sig);color:var(--sig-ink);font-weight:700;cursor:pointer}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--sig);outline-offset:2px}
+input[type=text]{width:100%;padding:14px;border-radius:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);text-align:center;letter-spacing:.35em;font-size:22px;margin:0 0 10px;text-transform:uppercase}
+.mute{color:var(--mute);font-size:14px}
+.box{border-top:1px solid var(--line);padding:16px 0}
+.ring{width:132px;height:132px;border-radius:50%;border:2px solid var(--line);margin:6px auto 12px;display:grid;place-items:center;font-size:40px;font-weight:800}
+.ring.live{border-color:var(--sig);animation:pulse 2s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,181,71,.45)}100%{box-shadow:0 0 0 28px rgba(255,181,71,0)}}
+@media (prefers-reduced-motion:reduce){.ring.live{animation:none}}
+.code{font-size:46px;font-weight:800;letter-spacing:.22em;text-align:center;color:var(--sig);margin:0}
+.center{text-align:center}
+audio{width:100%;margin:12px 0 4px}
+ul{list-style:none;margin:8px 0 0;padding:0}
+li{padding:11px 10px;border-radius:10px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+li.on{background:var(--panel);color:var(--sig);font-weight:700}
+.err{color:var(--bad);font-size:14px;min-height:1.3em;margin-top:8px}
+.net{font-size:13px;color:var(--mute);text-align:center;margin-top:18px}
+.net.bad{color:var(--bad)}
+.trim{display:flex;gap:8px;align-items:center;justify-content:center;margin:10px 0 4px}
+.trim button{width:auto;flex:1;padding:12px 4px}
+.trim b{min-width:76px;text-align:center}
+select{width:100%;padding:14px;border-radius:14px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:inherit;margin-top:8px}
+.meter{height:8px;border-radius:6px;background:var(--panel);overflow:hidden;margin-top:6px}
+.meter i{display:block;height:100%;width:0;background:var(--sig);transition:width .12s}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>LiveJam</h1>
+<p class="sub">One device plays. Every other device hears it live.</p>
+
+<section id="home">
+  <button id="hostBtn">Play music from this device</button>
+  <div class="box">
+    <div class="mute" style="margin-bottom:8px">Listen to a friend’s session</div>
+    <input id="joinCode" type="text" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters">
+    <button id="joinBtn" class="alt">Listen on this device</button>
+  </div>
+  <div class="err" id="err"></div>
+  <p class="mute">Install: open your browser menu and choose “Add to Home screen”.</p>
+</section>
+
+<section id="host" hidden>
+  <div class="ring" id="hring"><span id="n">0</span></div>
+  <div class="center mute" id="nlabel">listening</div>
+  <div class="box center">
+    <div class="mute">Session code</div>
+    <p class="code" id="code">----</p>
+    <div class="mute" id="urls" style="margin-top:6px"></div>
+  </div>
+  <div class="box">
+    <div id="sysbox" hidden>
+      <button id="sys">Play what this computer plays</button>
+      <div class="mute" id="sysnote" style="margin-top:8px">Click it, choose the Chrome Tab with Spotify, and tick “Also share tab audio”. That tab’s sound goes to your listeners, and this computer plays it in sync too. To pick songs from your phone: open open.spotify.com in that tab, then in the Spotify app on your phone tap the devices icon and choose “Web Player (Chrome)”.</div>
+    </div>
+    <div class="mute" id="nosys" hidden>Phones can’t share what they play. Add songs saved on this phone instead.</div>
+    <div class="err" id="err2"></div>
+    <div class="mute" style="margin-top:10px">Sound going out (should move when music plays)</div>
+    <div class="meter"><i id="lvl"></i></div>
+  </div>
+  <div class="box">
+    <div class="mute" style="margin-bottom:8px">Or play songs saved on this device</div>
+    <input id="files" type="file" accept="audio/*" multiple hidden>
+    <button id="pick" class="alt">Add songs from this device</button>
+    <audio id="player" controls playsinline></audio>
+    <ul id="list"></ul>
+    <label class="mute" style="display:block;margin-top:12px"><input type="checkbox" id="mute"> Don’t play on this computer’s speakers</label>
+  </div>
+  <div class="box center">
+    <div class="mute">How far behind the source everything plays</div>
+    <select id="dsel">
+      <option value="300">0.3 s (best Wi-Fi only)</option>
+      <option value="500" selected>0.5 s</option>
+      <option value="800">0.8 s</option>
+      <option value="1200">1.2 s (safest)</option>
+    </select>
+    <div class="mute" style="margin-top:8px">Lower is closer to live. If a phone says the network is too slow, go up one step.</div>
+  </div>
+  <div class="box center">
+    <div class="mute">Fine-tune this computer’s speakers</div>
+    <div class="trim" id="htrim"><button class="alt" data-d="-50">−50</button><button class="alt" data-d="-10">−10</button><b>0 ms</b><button class="alt" data-d="10">+10</button><button class="alt" data-d="50">+50</button></div>
+    <div class="mute">Behind the phones? Tap −. Ahead of them? Tap +.</div>
+  </div>
+  <div class="box center">
+    <button id="beat" class="alt">Start sync test (a click every second)</button>
+    <div class="mute" style="margin-top:8px">Put the devices side by side. If one sounds late, tap − on it. If one sounds early, tap +. Stop when all the clicks sound like one.</div>
+  </div>
+  <button class="alt" onclick="location.reload()">End session</button>
+</section>
+
+<section id="listen" hidden>
+  <div class="ring" id="lring">♪</div>
+  <p class="center" style="font-size:20px;margin:0" id="status">Connecting…</p>
+  <p class="center mute" id="lat">Session <b id="lcode"></b></p>
+  <p class="center mute" id="sync"></p>
+  <p class="center mute" id="diag"></p>
+  <div class="box center">
+    <div class="mute">Fine-tune sync for this device</div>
+    <div class="trim" id="ltrim"><button class="alt" data-d="-50">−50</button><button class="alt" data-d="-10">−10</button><b>0 ms</b><button class="alt" data-d="10">+10</button><button class="alt" data-d="50">+50</button></div>
+    <div class="mute">Behind the others? Tap −. Ahead of them? Tap +.</div>
+  </div>
+  <audio id="out" autoplay playsinline></audio>
+  <button id="resume" hidden style="margin:14px 0">Tap to start sound</button>
+  <button class="alt" style="margin-top:18px" onclick="location.reload()">Leave</button>
+</section>
+<div class="net" id="net"></div>
+</main>
+
+<script>
+(()=>{
+const $=s=>document.querySelector(s);
+const show=id=>['home','host','listen'].forEach(x=>$('#'+x).hidden=x!==id);
+const ID=Math.random().toString(36).slice(2,10);
+const AC=window.AudioContext||window.webkitAudioContext;
+const SILENT=(()=>{                      // a silent 20 ms sound, so iPhones play even when set to silent
+  const n=160,b=new DataView(new ArrayBuffer(44+n*2)),w=(o,s)=>[...s].forEach((c,i)=>b.setUint8(o+i,c.charCodeAt(0)));
+  w(0,'RIFF');b.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,1,true);
+  b.setUint32(24,8000,true);b.setUint32(28,16000,true);b.setUint16(32,2,true);b.setUint16(34,16,true);w(36,'data');b.setUint32(40,n*2,true);
+  return URL.createObjectURL(new Blob([b.buffer],{type:'audio/wav'}));
+})();
+let delayMs=500;                        // the host picks how far behind the source every device plays, so they all match
+
+/* ---- shared clock: each device measures how far it is from the server's clock ---- */
+const wall=()=>performance.timeOrigin+performance.now();
+let offset=0;
+const serverNow=()=>wall()+offset;
+async function pingOnce(){
+  const t0=wall();
+  const r=await fetch('/ping?x='+Math.random(),{cache:'no-store'});
+  const s=parseFloat(await r.text()),t1=wall();
+  if(!r.ok||!isFinite(s))throw new Error('no ping');
+  return{rtt:t1-t0,off:s-(t0+t1)/2};
+}
+async function syncClock(n,first){
+  let best=null;
+  for(let i=0;i<n;i++){
+    try{const p=await pingOnce();if(!best||p.rtt<best.rtt)best=p}catch(e){if(first)throw e}
+    await new Promise(r=>setTimeout(r,40));
+  }
+  if(best)offset=first?best.off:offset+(best.off-offset)*0.4;
+}
+const outLat=c=>Math.min(0.5,c.outputLatency||c.baseLatency||0);
+function trimUI(el,key,cb){                // fine-tune buttons, remembered on this device
+  let v=0;try{v=+localStorage.getItem(key)||0}catch(e){}
+  const label=el.querySelector('b');
+  const set=n=>{v=Math.max(-800,Math.min(800,n));label.textContent=(v>0?'+':'')+v+' ms';try{localStorage.setItem(key,v)}catch(e){}cb(v)};
+  el.querySelectorAll('button').forEach(b=>b.onclick=()=>set(v+(+b.dataset.d)));
+  set(v);
+}
+
+/* ---- connection to the LiveJam server (Server-Sent Events) ---- */
+let room='';
+function connect(code,role,on){
+  room=code;
+  return new Promise((ok,fail)=>{
+    const t=setTimeout(()=>fail(new Error('timeout')),6000);
+    const es=new EventSource('/events?room='+code+'&id='+ID+'&role='+role);
+    es.onopen=()=>{clearTimeout(t);setNet(true);ok()};
+    es.onerror=()=>setNet(false);
+    Object.keys(on).forEach(k=>es.addEventListener(k,e=>on[k](e.data)));
+  });
+}
+function setNet(on){const n=$('#net');n.textContent=on?'':'Lost contact with the server. Reconnecting…';n.className='net'+(on?'':' bad')}
+async function wake(){
+  try{
+    const lock=async()=>{await navigator.wakeLock.request('screen')};
+    await lock();
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')lock().catch(()=>{})});
+  }catch(e){}
+}
+const OLD='The LiveJam server is out of date. Replace server.js with the new one and restart it.';
+
+/* ---- HOST: any device can play ---- */
+let ctx,mix,dly,local,proc,listeners=0,inflight=0,quiet=0,lvl=0,tl=null,tracks=[],cur=-1,sysStream=null,htrim=0;
+const audioEl=$('#player');
+function hostDelay(){if(dly)dly.delayTime.value=Math.max(0,(delayMs+htrim)/1000-outLat(ctx))}
+function setupAudio(){
+  ctx=new AC({latencyHint:'interactive'});
+  const src=ctx.createMediaElementSource(audioEl);
+  mix=ctx.createGain();dly=ctx.createDelay(5);local=ctx.createGain();
+  src.connect(mix);mix.connect(dly);dly.connect(local);local.connect(ctx.destination);   // this computer plays the same delayed copy
+  hostDelay();
+  proc=ctx.createScriptProcessor(2048,2,2);                   // turn the sound into small time-stamped slices
+  const sink=ctx.createGain();sink.gain.value=0;
+  mix.connect(proc);proc.connect(sink);sink.connect(ctx.destination);
+  proc.onaudioprocess=e=>{
+    const n=e.inputBuffer.length,dur=n/ctx.sampleRate*1000,end=serverNow();
+    if(tl===null||Math.abs(tl+dur-end)>150)tl=end-dur;
+    const ts=tl+delayMs;tl+=dur;                              // the moment this slice should be heard, on every device
+    const L=e.inputBuffer.getChannelData(0),R=e.inputBuffer.getChannelData(1);
+    let peak=0;
+    for(let i=0;i<n;i++){const a=L[i]<0?-L[i]:L[i],b=R[i]<0?-R[i]:R[i];if(a>peak)peak=a;if(b>peak)peak=b}
+    lvl=Math.max(lvl*0.85,peak);
+    if(!listeners||inflight>12)return;
+    quiet=peak<0.0005?quiet+1:0;
+    if(quiet>12)return;                                       // nothing playing: don't send silence
+    const out=new Int16Array(n*2);
+    for(let i=0;i<n;i++){
+      const l=L[i]<-1?-1:L[i]>1?1:L[i],r=R[i]<-1?-1:R[i]>1?1:R[i];
+      out[2*i]=l*32767;out[2*i+1]=r*32767;
+    }
+    inflight++;
+    fetch('/audio?room='+room+'&id='+ID+'&sr='+ctx.sampleRate+'&ts='+ts.toFixed(1),{method:'POST',body:out.buffer}).catch(()=>{}).finally(()=>{inflight--});
+  };
+}
+function setCount(d){
+  listeners=+d||0;
+  $('#n').textContent=listeners;
+  $('#nlabel').textContent=listeners===1?'listener':'listening';
+  $('#hring').className='ring'+(listeners?' live':'');
+}
+function render(){
+  const ul=$('#list');ul.textContent='';
+  tracks.forEach((t,i)=>{
+    const li=document.createElement('li');
+    li.textContent=(i===cur?'▶ ':'')+t.name;
+    if(i===cur)li.className='on';
+    li.onclick=()=>play(i);
+    ul.appendChild(li);
+  });
+}
+function play(i){
+  if(i<0||i>=tracks.length)return;
+  cur=i;audioEl.src=tracks[i].url;
+  ctx.resume();audioEl.play().catch(()=>{});render();
+}
+audioEl.onended=()=>play(cur+1);
+audioEl.onplay=()=>ctx&&ctx.resume();
+$('#pick').onclick=()=>$('#files').click();
+$('#files').onchange=e=>{
+  const first=tracks.length===0;
+  [...e.target.files].forEach(f=>tracks.push({name:f.name.replace(/\.[^.]+$/,''),url:URL.createObjectURL(f)}));
+  e.target.value='';
+  if(first&&tracks.length)play(0);else render();
+};
+$('#mute').onchange=e=>{local.gain.value=e.target.checked?0:1};
+trimUI($('#htrim'),'lj_htrim',v=>{htrim=v;hostDelay()});
+$('#dsel').onchange=e=>{delayMs=+e.target.value;hostDelay()};
+let beatT=null;
+$('#beat').onclick=()=>{
+  const btn=$('#beat');
+  if(beatT){clearInterval(beatT);beatT=null;btn.textContent='Start sync test (a click every second)';return}
+  ctx.resume();
+  const sr=ctx.sampleRate,len=Math.round(sr*0.03),b=ctx.createBuffer(1,len,sr),d=b.getChannelData(0);
+  for(let i=0;i<len;i++)d[i]=0.8*Math.sin(2*Math.PI*1500*i/sr)*Math.exp(-i/(sr*0.005));
+  const click=()=>{const s=ctx.createBufferSource();s.buffer=b;s.connect(mix);s.start()};
+  click();beatT=setInterval(click,1000);
+  btn.textContent='Stop sync test';
+};
+
+if(navigator.mediaDevices&&navigator.mediaDevices.getDisplayMedia&&!/Android|iPhone|iPad/i.test(navigator.userAgent)){
+  $('#sysbox').hidden=false;
+}else $('#nosys').hidden=false;
+$('#sys').onclick=async()=>{
+  const e2=$('#err2');e2.textContent='';
+  try{
+    const s=await navigator.mediaDevices.getDisplayMedia({video:true,audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true}});
+    const a=s.getAudioTracks();
+    if(!a.length){s.getTracks().forEach(t=>t.stop());e2.textContent='No sound was shared. Choose the Chrome tab with Spotify and tick “Also share tab audio”.';return}
+    audioEl.pause();await ctx.resume();
+    ctx.createMediaStreamSource(new MediaStream(a)).connect(mix);
+    if(sysStream)sysStream.getTracks().forEach(t=>t.stop());
+    sysStream=s;
+    s.getVideoTracks().forEach(v=>v.applyConstraints({frameRate:1,width:320,height:180}).catch(()=>{}));
+    $('#sys').textContent='Sharing what this computer plays';
+    a[0].onended=()=>{$('#sys').textContent='Play what this computer plays';e2.textContent='Sharing stopped.'};
+  }catch(x){e2.textContent='Sharing was cancelled or blocked. Use Chrome or Edge on a computer.'}
+};
+
+$('#hostBtn').onclick=async()=>{
+  $('#err').textContent='';
+  try{setupAudio()}catch(e){$('#err').textContent='This browser can’t stream audio.';return}
+  const A='abcdefghjkmnpqrstuvwxyz23456789';
+  let code='';for(let i=0;i<4;i++)code+=A[Math.floor(Math.random()*A.length)];
+  try{await syncClock(8,true)}catch(e){$('#err').textContent=OLD;return}
+  try{await connect(code,'h',{n:setCount})}catch(e){$('#err').textContent='Can’t reach the LiveJam server. Is it running?';return}
+  $('#code').textContent=code.toUpperCase();
+  show('host');
+  setInterval(()=>{$('#lvl').style.width=Math.min(100,Math.round(Math.sqrt(lvl)*100))+'%'},120);
+  setInterval(()=>syncClock(4,false).catch(()=>{}),15000);
+  fetch('/info').then(r=>r.json()).then(j=>{
+    const box=$('#urls');box.textContent='';
+    const add=t=>{const d=document.createElement('div');d.textContent=t;box.appendChild(d)};
+    const isLocal=['localhost','127.0.0.1'].includes(location.hostname);
+    add('Other devices open:');
+    if(isLocal&&j.urls.length)j.urls.forEach(u=>add(u.url+'  ('+u.name+')'));else add(location.origin);
+  }).catch(()=>{});
+  wake();
+};
+
+/* ---- LISTENER: any device can receive ---- */
+$('#joinBtn').onclick=async()=>{
+  $('#err').textContent='';
+  const code=$('#joinCode').value.trim().toLowerCase();
+  if(!/^[a-z0-9]{4}$/.test(code)){$('#err').textContent='Enter the 4-character code.';return}
+  const out=$('#out');
+  let lctx,dest;
+  try{
+    lctx=new AC({latencyHint:'interactive'});dest=lctx.destination;      // straight to the speaker, no extra delay
+    try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch(e){}   // iPhone: play even on silent
+    out.src=SILENT;out.loop=true;out.play().catch(()=>{});               // older iPhones need this to ignore the silent switch
+    lctx.resume();
+  }catch(e){$('#err').textContent='This browser can’t play live audio.';return}
+  let nextT=0,last=0,live=false,baseS=null,trim=0,got=0,played=0,late=0,dropped=0,slow=0;
+  const status=(t,on)=>{$('#status').textContent=t;$('#lring').className='ring'+(on?' live':'')};
+  const onAudio=d=>{
+    const k1=d.indexOf('|'),k2=d.indexOf('|',k1+1);
+    const sr=+d.slice(0,k1),ts=+d.slice(k1+1,k2);
+    const base=lctx.currentTime-serverNow()/1000;    // links the shared clock to this device's audio clock
+    baseS=baseS===null?base:baseS+(base-baseS)*0.05;
+    got++;
+    let when=(ts+trim)/1000+baseS-outLat(lctx);
+    const now=lctx.currentTime;
+    if(when<now+0.005){                              // arrived after its moment
+      if(now+0.02-when>0.8){dropped++;return}        // far too old: skip it
+      late++;slow=Date.now();when=Math.max(nextT,now+0.02);   // keep the sound going, slightly out of sync
+    }
+    const bin=atob(d.slice(k2+1)),frames=bin.length>>2;
+    const buf=lctx.createBuffer(2,frames,sr),L=buf.getChannelData(0),R=buf.getChannelData(1);
+    for(let i=0;i<frames;i++){
+      const p=i*4;
+      let l=bin.charCodeAt(p)|(bin.charCodeAt(p+1)<<8);if(l>32767)l-=65536;
+      let r=bin.charCodeAt(p+2)|(bin.charCodeAt(p+3)<<8);if(r>32767)r-=65536;
+      L[i]=l/32768;R[i]=r/32768;
+    }
+    const st=Math.abs(when-nextT)<0.03?nextT:when;   // keep slices back to back
+    const s=lctx.createBufferSource();s.buffer=buf;s.connect(dest);s.start(st);nextT=st+buf.duration;played++;
+    last=Date.now();
+    if(!live){live=true;status('Live',true)}
+  };
+  try{await syncClock(8,true)}catch(e){$('#err').textContent=OLD;return}
+  try{await connect(code,'l',{a:onAudio})}catch(e){$('#err').textContent='Can’t reach the LiveJam server. Is it running?';return}
+  $('#lcode').textContent=code.toUpperCase();
+  show('listen');status('Waiting for the host to play…');
+  trimUI($('#ltrim'),'lj_trim',v=>{trim=v});
+  $('#resume').onclick=()=>{lctx.resume();out.play().then(()=>{$('#resume').hidden=true}).catch(()=>{})};
+  setInterval(()=>syncClock(4,false).catch(()=>{}),15000);
+  setInterval(()=>{
+    if(live&&Date.now()-last>3000){live=false;status('Waiting for the host to play…')}
+    $('#resume').hidden=lctx.state==='running';
+    $('#sync').textContent=live?(Date.now()-slow<3000?'The network is too slow to stay perfectly in sync. Move closer to the Wi-Fi.':'In sync with the other devices.'):'';
+    $('#diag').textContent='Received '+got+', played '+played+', too late '+(late+dropped)+'. Output delay '+Math.round(outLat(lctx)*1000)+' ms.'+(dropped>30&&!played?' Out of step with the host. Reload both devices.':'');
+  },1000);
+  wake();
+};
+})();
+</script>
+</body>
+</html>

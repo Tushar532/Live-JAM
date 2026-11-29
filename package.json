@@ -1,0 +1,12 @@
+{
+  "name": "livejam",
+  "version": "1.0.0",
+  "description": "Stream audio from one device to many, live.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
