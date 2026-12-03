@@ -11,8 +11,10 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
@@ -41,6 +43,7 @@ class LiveJamService : Service() {
         const val ACTION_STOP = "app.livejam.capture.STOP"
         const val SAMPLE_RATE = 48000
         const val FRAMES = 4096                  // 85 ms of sound per slice
+        const val OUT_LATENCY_MS = 40.0          // rough delay between writing sound and hearing it on this phone
     }
 
     private var base = ""
@@ -52,6 +55,12 @@ class LiveJamService : Service() {
     private var wake: PowerManager.WakeLock? = null
     @Volatile private var eventsCon: HttpURLConnection? = null
     private val queue = LinkedBlockingQueue<Chunk>(40)
+    private val playQueue = LinkedBlockingQueue<Chunk>(40)
+    private var wantLocal = false
+    @Volatile private var localOn = false
+    private var track: AudioTrack? = null
+    private var audio: AudioManager? = null
+    private var savedMusic = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -66,6 +75,7 @@ class LiveJamService : Service() {
         base = intent.getStringExtra("url") ?: ""
         code = intent.getStringExtra("code") ?: ""
         delayMs = intent.getIntExtra("delay", 1200)
+        wantLocal = intent.getBooleanExtra("local", false)
         val resultCode = intent.getIntExtra("resultCode", 0)
         @Suppress("DEPRECATION")
         val data: Intent? = intent.getParcelableExtra<Intent>("data")
@@ -79,6 +89,8 @@ class LiveJamService : Service() {
         Session.level = 0
         Session.sent = 0
         Session.dropped = 0
+        Session.note = ""
+        Session.local = false
         Session.status = "Connecting…"
         Session.running = true
 
@@ -188,6 +200,9 @@ class LiveJamService : Service() {
             val dur = FRAMES * 1000.0 / SAMPLE_RATE
             var tl = -1.0
             var quiet = 0
+            var phase = if (wantLocal) 0 else 3      // 0 waiting for music, 1 checking, 2 playing here too, 3 off
+            var verifyUntil = 0L
+            var verifyPeak = 0
             while (Session.running) {
                 var got = 0
                 while (got < buf.size && Session.running) {
@@ -213,11 +228,40 @@ class LiveJamService : Service() {
                 }
                 Session.level = maxOf(peak * 100 / 32768, Session.level * 8 / 10)
                 quiet = if (peak < 16) quiet + 1 else 0
-                if (Session.listeners == 0 || quiet > 6) continue      // nobody listening, or nothing playing
+
+                // "play here too": once music is playing, silence the original and play our delayed copy instead
+                val nowMs = System.currentTimeMillis()
+                if (phase == 0 && peak > 200) {
+                    if (enableLocal(clk)) {
+                        phase = 1
+                        verifyUntil = nowMs + 2500
+                        verifyPeak = 0
+                    } else {
+                        phase = 3
+                    }
+                } else if (phase == 1) {
+                    if (peak > verifyPeak) verifyPeak = peak
+                    if (nowMs > verifyUntil) {
+                        if (verifyPeak < 50) {
+                            // the capture followed the volume down, so this phone can't do it
+                            restoreLocal()
+                            Session.note = "This phone's capture goes silent when its volume is 0, so it can't play here in sync. Your music plays normally. Use earphones to avoid an echo."
+                            phase = 3
+                        } else {
+                            phase = 2
+                        }
+                    }
+                }
+
+                val needNet = Session.listeners > 0 && quiet <= 6        // somebody is listening and something is playing
+                val needLocal = localOn && quiet <= 6
+                if (!needNet && !needLocal) continue
 
                 val out = ByteArray(buf.size * 2)
                 ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(buf)
-                if (!queue.offer(Chunk(ts, out))) Session.dropped += 1
+                val chunk = Chunk(ts, out)
+                if (needNet && !queue.offer(chunk)) Session.dropped += 1
+                if (needLocal) playQueue.offer(chunk)
             }
         } catch (e: Exception) {
             if (Session.running) fail("Capture stopped: " + e.message)
@@ -227,6 +271,132 @@ class LiveJamService : Service() {
             } catch (e: Exception) {
             }
             rec.release()
+        }
+    }
+
+    /** Starts playing a delayed copy on this phone and turns the original music volume down to 0. */
+    private fun enableLocal(clk: Clock): Boolean {
+        return try {
+            val a = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val minBuf = AudioTrack.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+            val t = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)            // not captured by us, and has its own volume
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build()
+                )
+                .setBufferSizeInBytes(maxOf(minBuf, FRAMES * 4 * 2))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                .build()
+            t.play()
+            track = t
+            audio = a
+            savedMusic = a.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val maxM = maxOf(1, a.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+            val maxA = a.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            val alarm = maxOf(1, Math.round(savedMusic * maxA / maxM.toFloat()))
+            a.setStreamVolume(AudioManager.STREAM_ALARM, minOf(maxA, alarm), 0)
+            a.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            localOn = true
+            Session.local = true
+            startPlayback(t, clk)
+            startVolumeGuard(a)
+            true
+        } catch (e: Exception) {
+            restoreLocal()
+            Session.note = "Could not play on this phone too: " + e.message
+            false
+        }
+    }
+
+    /** Stops the local copy and gives the music volume back. */
+    private fun restoreLocal() {
+        localOn = false
+        Session.local = false
+        try {
+            track?.stop()
+        } catch (e: Exception) {
+        }
+        try {
+            track?.release()
+        } catch (e: Exception) {
+        }
+        track = null
+        try {
+            val a = audio
+            if (a != null && savedMusic >= 0) a.setStreamVolume(AudioManager.STREAM_MUSIC, savedMusic, 0)
+        } catch (e: Exception) {
+        }
+        savedMusic = -1
+        playQueue.clear()
+    }
+
+    /** Plays each slice at the same moment the listeners play it. */
+    private fun startPlayback(t: AudioTrack, clk: Clock) {
+        Thread {
+            val shorts = ShortArray(FRAMES * 2)
+            while (Session.running && localOn) {
+                val c: Chunk? = try {
+                    playQueue.poll(500, TimeUnit.MILLISECONDS)
+                } catch (e: InterruptedException) {
+                    null
+                }
+                if (c == null) continue
+                val due = c.ts + Session.trimMs - OUT_LATENCY_MS
+                if (due - clk.now() < -85.0) continue               // already a whole slice late: skip it, stay in step
+                while (Session.running && localOn) {
+                    val w = due - clk.now()
+                    if (w <= 0.5) break
+                    try {
+                        Thread.sleep(if (w > 20.0) 20L else 1L)
+                    } catch (e: InterruptedException) {
+                    }
+                }
+                try {
+                    ByteBuffer.wrap(c.bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
+                    t.write(shorts, 0, shorts.size)
+                } catch (e: Exception) {
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** If the volume-up button raises the original music, pass that to our copy and keep the original silent. */
+    private fun startVolumeGuard(a: AudioManager) {
+        Thread {
+            val maxM = maxOf(1, a.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+            val maxA = a.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            while (Session.running && localOn) {
+                try {
+                    val m = a.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    if (m > 0) {
+                        val cur = a.getStreamVolume(AudioManager.STREAM_ALARM)
+                        val step = maxOf(1, Math.round(maxA / maxM.toFloat() * m))
+                        a.setStreamVolume(AudioManager.STREAM_ALARM, minOf(maxA, cur + step), 0)
+                        a.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                    }
+                } catch (e: Exception) {
+                }
+                try {
+                    Thread.sleep(150)
+                } catch (e: InterruptedException) {
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -338,6 +508,7 @@ class LiveJamService : Service() {
 
     override fun onDestroy() {
         Session.running = false
+        restoreLocal()
         if (Session.status == "Streaming" || Session.status == "Connecting…") Session.status = "Stopped"
         Session.listeners = 0
         Session.level = 0
