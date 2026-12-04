@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.AudioManager
@@ -24,6 +25,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
@@ -41,6 +43,7 @@ class MainActivity : Activity() {
     private lateinit var codeView: TextView
     private lateinit var statusView: TextView
     private lateinit var levelView: TextView
+    private lateinit var meter: ProgressBar
     private lateinit var startBtn: Button
     private lateinit var inviteBtn: Button
     private lateinit var prefs: SharedPreferences
@@ -201,6 +204,13 @@ class MainActivity : Activity() {
         statusView.gravity = Gravity.CENTER
         addTo(root, statusView, 4)
 
+        meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        meter.max = 100
+        meter.progress = 0
+        meter.progressTintList = ColorStateList.valueOf(amber)
+        meter.visibility = View.GONE
+        addTo(root, meter, 8)
+
         levelView = label("", 13f, mute, false)
         levelView.gravity = Gravity.CENTER
         addTo(root, levelView, 4)
@@ -248,6 +258,8 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
             }
         }
+        meter.visibility = if (running && Session.status == "Streaming") View.VISIBLE else View.GONE
+        meter.progress = (Math.sqrt(Session.level / 100.0) * 100).toInt().coerceIn(0, 100)
         if (running && Session.status == "Streaming") {
             quietTicks = if (Session.level == 0) quietTicks + 1 else 0
             var t = "Sound level: " + Session.level + "%   Sent " + Session.sent + ", skipped " + Session.dropped
